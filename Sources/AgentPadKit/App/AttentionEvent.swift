@@ -179,7 +179,7 @@ enum AttentionPolicy {
 /// Durable metadata, never a second source of requests, commands or message text.
 @MainActor
 final class NotificationDeliveryStore {
-    struct Marker: Codable {
+    struct Marker: Codable, Equatable, Sendable {
         var delivered = false; var read = false; var consumed = false; var hidden = false
         // Optional so metadata written before this field still decodes.
         var attentionViewed: Bool?
@@ -188,24 +188,50 @@ final class NotificationDeliveryStore {
     private let defaults: UserDefaults?
     private let key = "AgentPad.notificationMetadata.v1"
     private(set) var markers: [String: Marker]
-    init(defaults: UserDefaults? = nil) {
-        self.defaults = defaults
+    /// The whole archive is one value (about 1 MB at the 2,000-marker cap) and
+    /// one event updates it several times. nil writes every change at once.
+    private let saveDelay: TimeInterval?
+    private let writer = DispatchQueue(label: "agentpad.notification-metadata", qos: .utility)
+    private var needsSave = false
+    init(defaults: UserDefaults? = nil, saveDelay: TimeInterval? = nil) {
+        self.defaults = defaults; self.saveDelay = saveDelay
         markers = defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Marker].self, from: $0) } ?? [:]
     }
     func update(_ id: String, _ change: (inout Marker) -> Void) {
-        var value = markers[id] ?? Marker(); change(&value); markers[id] = value
+        var value = markers[id] ?? Marker(); change(&value)
+        guard markers[id] != value else { return }
+        markers[id] = value
         if markers.count > 2000 {
             let obsolete = markers.filter { $0.value.locator?.kind.needsDecision != true }
                 .sorted { ($0.value.locator?.timestamp ?? .distantPast) < ($1.value.locator?.timestamp ?? .distantPast) }
             for entry in obsolete.prefix(markers.count - 2000) { markers[entry.key] = nil }
         }
-        if let data = try? JSONEncoder().encode(markers) { defaults?.set(data, forKey: key) }
+        guard defaults != nil, !needsSave else { return }
+        needsSave = true
+        guard let saveDelay else { flush(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay) { [weak self] in
+            MainActor.assumeIsolated { self?.save(wait: false) }
+        }
+    }
+    /// Write what is pending before returning; used when the app quits.
+    func flush() { save(wait: true) }
+    private func save(wait: Bool) {
+        if needsSave {
+            needsSave = false
+            nonisolated(unsafe) let defaults = defaults
+            let snapshot = markers, key = key
+            // Serial, so an older snapshot can never land after a newer one.
+            writer.async {
+                if let data = try? JSONEncoder().encode(snapshot) { defaults?.set(data, forKey: key) }
+            }
+        }
+        if wait { writer.sync {} }
     }
 }
 
 @MainActor @Observable
 final class AttentionLedger {
-    static let shared = AttentionLedger(metadata: NotificationDeliveryStore(defaults: .standard))
+    static let shared = AttentionLedger(metadata: NotificationDeliveryStore(defaults: .standard, saveDelay: 0.5))
     private(set) var events: [AttentionEvent] = []
     private var attentionViewRevision = 0
     @ObservationIgnored let metadata: NotificationDeliveryStore

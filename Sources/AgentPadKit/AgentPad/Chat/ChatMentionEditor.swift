@@ -13,7 +13,7 @@ struct ChatMentionCandidate: Equatable, Identifiable {
         let string = text as NSString
         guard caret >= 0, caret <= string.length else { return nil }
         let prefix = string.substring(to: caret)
-        guard let regex = try? NSRegularExpression(pattern: "(?<![\\w@])@[\\p{L}\\p{N}_@-]*$"),
+        guard let regex = RegexCache.regex("(?<![\\w@])@[\\p{L}\\p{N}_@-]*$"),
               let match = regex.firstMatch(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)) else { return nil }
         return (match.range, (prefix as NSString).substring(with: match.range).dropFirst().description)
     }

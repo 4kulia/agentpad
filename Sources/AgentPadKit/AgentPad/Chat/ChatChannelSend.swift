@@ -24,7 +24,7 @@ enum ChatMentions {
             }
         }.joined(separator: "\n")
         for pattern in ["(?<!\\w)'[^'\\n]*'", "\"[^\"\\n]*\"", "“[^”\\n]*”", "«[^»\\n]*»"] {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
+            if let regex = RegexCache.regex(pattern) {
                 result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: " ")
             }
         }
@@ -37,7 +37,7 @@ enum ChatMentions {
 
     static func ranges(_ address: String, in text: String) -> [NSRange] {
         let pattern = "(?<![\\w@./\\\\-])@" + NSRegularExpression.escapedPattern(for: address) + "(?![\\w@-]|\\.[\\w])"
-        return (try? NSRegularExpression(pattern: pattern, options: .caseInsensitive))?
+        return RegexCache.regex(pattern, options: .caseInsensitive)?
             .matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range) ?? []
     }
 

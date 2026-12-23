@@ -1297,6 +1297,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applicationWillTerminate(_ notification: Notification) {
         MainThreadWatchdog.shared.stop()
+        AttentionLedger.shared.metadata.flush()
         ChatService.shared.launcher?.close()
         TeamProcesses.shared.closeRegistration()
         // AgentPad: a colleague's call running here must not outlive the app

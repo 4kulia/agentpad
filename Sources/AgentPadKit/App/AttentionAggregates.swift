@@ -135,6 +135,16 @@ final class AttentionSidebarModel {
     private(set) var projection = Projection()
     @ObservationIgnored private var input: Input?
     @ObservationIgnored private var observationEpoch = UUID()
+    /// Set until the current registration fires. Observation has no public
+    /// cancel, so an unfired registration must be reused, never stacked.
+    @ObservationIgnored private var liveObservation: LiveObservation?
+    @ObservationIgnored private(set) var observationCount = 0
+    private final class LiveObservation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = false
+        var isLive: Bool { lock.withLock { !fired } }
+        func fire() { lock.withLock { fired = true } }
+    }
     @ObservationIgnored private var channelConversations: [String: AttentionConversation] = [:]
     @ObservationIgnored private var service: ChatService
     @ObservationIgnored private let telegram: TelegramChatsModel
@@ -179,8 +189,17 @@ final class AttentionSidebarModel {
     /// Source changes coalesce after mutations, before publishing a whole value.
     /// A transfer therefore never publishes a tab with two owners. Getters only read.
     func updateProjection() {
+        // The once-a-second refresh lands here with nothing changed. Compare
+        // without registering: the registration already in place still covers it.
+        if liveObservation?.isLive == true {
+            let next = captureInput()
+            if tabNames == next.names, input == next.input { return }
+        }
         let epoch = UUID(); observationEpoch = epoch
+        let observation = LiveObservation()
+        liveObservation = observation; observationCount += 1
         let next = withObservationTracking { captureInput() } onChange: { [weak self] in
+            observation.fire()
             Task { @MainActor in
                 guard let self, self.observationEpoch == epoch else { return }
                 self.updateProjection()
@@ -374,6 +393,8 @@ final class AttentionSidebarModel {
     }
 
     func refresh(service: ChatService = .shared, ledger: AttentionLedger? = nil) {
+        // Another source object needs its own registration even if its values match.
+        if self.service !== service || (ledger != nil && ledger !== self.ledger) { liveObservation = nil }
         self.service = service
         if let ledger { self.ledger = ledger }
         let ledger = self.ledger

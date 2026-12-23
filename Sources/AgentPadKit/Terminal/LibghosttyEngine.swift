@@ -831,6 +831,9 @@ final class GhosttySurfaceView: NSView, NSMenuItemValidation {
             // force: a fresh surface must be sized even if the pixel size matches
             // what a prior surface on this view was last sent (dedup would skip).
             if surface != nil { propagateSizeToSurface(force: true) }
+            // A new surface is born with its buffers; a pending release belonged to the old one.
+            rendererRelease?.cancel(); rendererRelease = nil; rendererReleased = false; rendererRestoring = false
+            rendererRestore += 1
             updateRenderLink()
         }
     }
@@ -1130,6 +1133,7 @@ final class GhosttySurfaceView: NSView, NSMenuItemValidation {
     /// Present the active surface immediately instead of waiting for the next vsync.
     func renderNowIfNeeded() {
         guard let surface, !isHiddenOrHasHiddenAncestor, !isOffScreen else { return }
+        guard !rendererRestoring else { needsRender = true; return }
         needsRender = false
         ghostty_surface_render_now(surface)
     }
@@ -1143,9 +1147,63 @@ final class GhosttySurfaceView: NSView, NSMenuItemValidation {
     /// unhide presents the accumulated state.
     private func updateRenderLink() {
         if surface != nil, window != nil, !isHiddenOrHasHiddenAncestor, !isOffScreen {
+            restoreRenderer()
             startRenderLink()
         } else {
             stopRenderLink()
+            scheduleRendererRelease()
+        }
+    }
+
+    /// How long a terminal stays hidden before its GPU buffers are released.
+    /// Long enough that flipping between tabs never rebuilds anything.
+    static let rendererReleaseDelay: TimeInterval = 10
+    var rendererReleaseDelay = GhosttySurfaceView.rendererReleaseDelay
+    private var rendererRelease: DispatchWorkItem?
+    private(set) var rendererReleased = false
+
+    /// Every full-window terminal holds up to three frames (~34 MB each on a
+    /// Retina display). A hidden one shows none of them. The PTY, the terminal
+    /// state and the scrollback live elsewhere and keep running.
+    private func scheduleRendererRelease() {
+        guard surface != nil, !rendererReleased, rendererRelease == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.rendererRelease = nil
+                guard let surface = self.surface else { return }
+                self.rendererReleased = true
+                ghostty_surface_set_occlusion(surface, false)
+                _ = ghostty_surface_set_renderer_realized(surface, false)
+            }
+        }
+        rendererRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + rendererReleaseDelay, execute: work)
+    }
+
+    /// While this is set the renderer thread alone owns the surface: it rebuilds
+    /// the buffers and presents the first frame itself. `render_now` drains the
+    /// same requests on the caller's thread, and two threads rebuilding one
+    /// renderer race inside libghostty (crashes under stress).
+    private(set) var rendererRestoring = false
+    private var rendererRestore = 0
+    static let rendererRestoreHold: TimeInterval = 0.15
+
+    private func restoreRenderer() {
+        rendererRelease?.cancel(); rendererRelease = nil
+        guard rendererReleased, let surface else { return }
+        rendererReleased = false; rendererRestoring = true; rendererRestore += 1
+        let restore = rendererRestore
+        // Requests are applied in order on the renderer thread, so a release
+        // still running there always finishes before this rebuild starts.
+        _ = ghostty_surface_set_renderer_realized(surface, true)
+        ghostty_surface_set_occlusion(surface, true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.rendererRestoreHold) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.rendererRestore == restore else { return }
+                self.rendererRestoring = false
+                self.setNeedsRender()
+            }
         }
     }
 
@@ -1298,6 +1356,8 @@ final class GhosttySurfaceView: NSView, NSMenuItemValidation {
             link.isPaused = true
             return
         }
+        // Stays latched; the end of the restore wakes the link again.
+        guard !rendererRestoring else { link.isPaused = true; return }
         needsRender = false
         ghostty_surface_render_now(surface)
     }

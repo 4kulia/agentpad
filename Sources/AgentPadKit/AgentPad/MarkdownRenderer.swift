@@ -827,7 +827,7 @@ enum MarkdownRenderer {
 
 
     private static func replace(_ s: String, _ pattern: String, _ transform: ([String]) -> String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return s }
+        guard let regex = RegexCache.regex(pattern) else { return s }
         let ns = s as NSString
         var result = ""
         var last = 0
