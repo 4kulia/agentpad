@@ -31,13 +31,32 @@ enum AllSessionsLive {
 
 @MainActor
 enum AllSessionsActions {
+    typealias ResolveClaude = @Sendable (String, URL, ChannelConversationFilter) -> Result<String, ClaudeSessionResume.Refusal>
+
     static func activate(_ item: AllSessionItem, model: AllSessionsModel, store: WorkspaceStore, split: Bool = false,
                          monitor: AgentMonitor = .shared,
-                         resolveClaude: @escaping @Sendable (String, URL, ChannelConversationFilter) -> Result<String, ClaudeSessionResume.Refusal> = {
-                             ClaudeSessionResume.resolve($0, root: $1, visibility: $2)
-                         }) async {
-        guard !Task.isCancelled, !model.state.isClosed else { return }
-        model.resumeError = nil
+                         resolveClaude: @escaping ResolveClaude = { ClaudeSessionResume.resolve($0, root: $1, visibility: $2) }) async {
+        await open(item, store: store, split: split, monitor: monitor, isActive: { !model.state.isClosed },
+                   report: { model.resumeError = $0 }, resolveClaude: resolveClaude)
+    }
+
+    /// Go to the tab or terminal already running a favorite, otherwise resume it in a new tab.
+    static func activate(_ favorite: FavoriteSession, store: WorkspaceStore, monitor: AgentMonitor = .shared,
+                         report: @escaping (String?) -> Void,
+                         resolveClaude: @escaping ResolveClaude = { ClaudeSessionResume.resolve($0, root: $1, visibility: $2) }) async {
+        let key = favorite.key
+        let record = store.sessionDisplaySources.catalog.record(for: key) ?? favorite.record
+        let external = key.agentID == AgentTemplate.claudeCodeID
+            ? ExternalSessionMonitor.shared.sessions.first { $0.sessionId == key.conversationID } : nil
+        let item = AllSessionItem(id: "favorite:" + favorite.id, record: record,
+            source: external.map(AllSessionItem.Source.external) ?? .disk, status: .finished, title: favorite.title)
+        await open(item, store: store, monitor: monitor, isActive: { true }, report: report, resolveClaude: resolveClaude)
+    }
+
+    private static func open(_ item: AllSessionItem, store: WorkspaceStore, split: Bool = false, monitor: AgentMonitor,
+                             isActive: () -> Bool, report: (String?) -> Void, resolveClaude: @escaping ResolveClaude) async {
+        guard !Task.isCancelled, isActive() else { return }
+        report(nil)
         switch item.source {
         case .own(let id):
             if monitor.storesProvider().contains(where: { $0.allSessions.contains { $0.id == id } }) {
@@ -72,13 +91,13 @@ enum AllSessionsActions {
                 resolveClaude(id, root, visibility)
             }.value
         }
-        guard !Task.isCancelled, !model.state.isClosed else { return }
-        guard !store.isTerminated else { model.resumeError = "This window is no longer available."; return }
+        guard !Task.isCancelled, isActive() else { return }
+        guard !store.isTerminated else { report("This window is no longer available."); return }
         // Another action may have opened the conversation while resolution suspended.
         // This check and the spawn stay together on MainActor, with no intervening await.
         if focusOpenConversation() { return }
         switch store.resumeAgentSession(item.record, claudeResolution: claudeResolution) {
-        case .failure(let refusal): model.resumeError = refusal.message(agentId: item.record.agentId, conversationId: item.record.conversationId)
+        case .failure(let refusal): report(refusal.message(agentId: item.record.agentId, conversationId: item.record.conversationId))
         case .success(let session):
             if split, let location = store.location(ofSessionId: session.id),
                let pane = store.splitPane(location.pane, orientation: .horizontal, in: location.workspace) {
@@ -116,6 +135,7 @@ struct AllSessionsTab: View {
             .onChange(of: model.catalog.revision) { _, _ in model.refilter() }
             .onChange(of: model.profiles.bindings) { _, _ in model.refilter() }
             .onChange(of: model.names.values) { _, _ in model.refilter() }
+            .onChange(of: model.favorites.keys) { _, _ in if model.filters.favoritesOnly == true { model.refilter() } }
             .onChange(of: model.query) { _, _ in model.refilter(debounce: true) }
             .onChange(of: model.renamingID) { _, id in focus = id.map(Focus.rename) }
             .onChange(of: model.state.primaryInputFocusRequest) { _, _ in
@@ -179,6 +199,11 @@ struct AllSessionsTab: View {
     }
 
     @ViewBuilder private var filterControls: some View {
+        let favoritesOnly = model.filters.favoritesOnly == true
+        Button { model.filters.favoritesOnly = favoritesOnly ? nil : true } label: {
+            Label("Favorites", systemImage: favoritesOnly ? "star.fill" : "star")
+        }.tint(favoritesOnly ? .yellow : nil).accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+            .help(favoritesOnly ? "Show all sessions" : "Show only favorites")
         Menu {
             Button("All tools") { model.filters.tool = nil }
             ForEach(model.result.tools, id: \.self) { id in Button(toolName(id)) { model.filters.tool = id } }
@@ -222,7 +247,8 @@ struct AllSessionsTab: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
                         if model.result.shown == 0 {
-                            Text(model.catalog.isScanning ? "Looking for sessions…" : model.query.isEmpty ? "No sessions match these filters." : "No matching sessions.")
+                            Text(model.filters.favoritesOnly == true && model.favorites.items.isEmpty ? "No favorites yet. Click the star next to a session."
+                                : model.catalog.isScanning ? "Looking for sessions…" : model.query.isEmpty ? "No sessions match these filters." : "No matching sessions.")
                                 .foregroundStyle(ChatAppearance.secondary).frame(maxWidth: .infinity).padding(30)
                         }
                         ForEach(model.result.sections) { section in
@@ -266,6 +292,7 @@ struct AllSessionsTab: View {
                 Text(item.record.lastActivity, style: .time).font(Theme.display(10)).foregroundStyle(ChatAppearance.secondary)
                 status(item.status)
             }
+            favoriteButton(item)
         }.padding(10).contentShape(Rectangle())
             .background(model.selectedID == item.id ? ChatAppearance.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(model.selectedID == item.id ? ChatAppearance.accent.opacity(0.3) : .clear))
@@ -274,6 +301,21 @@ struct AllSessionsTab: View {
             .accessibilityElement(children: .contain).accessibilityLabel("\(item.title), \(item.status.title), \(toolName(item.record.agentId))")
             .accessibilityAction { model.select(item) }
             .contextMenu { contextMenu(item) }
+    }
+
+    private func isFavorite(_ item: AllSessionItem) -> Bool { model.favorites.contains(item.record.nameKey) }
+    private func toggleFavorite(_ item: AllSessionItem) {
+        model.favorites.toggle(item.record.nameKey, title: item.title, folder: item.record.cwd)
+    }
+    private func favoriteButton(_ item: AllSessionItem) -> some View {
+        let on = isFavorite(item)
+        return Button { toggleFavorite(item) } label: {
+            Image(systemName: on ? "star.fill" : "star").font(.system(size: 12))
+                .foregroundStyle(on ? Color.yellow : ChatAppearance.secondary.opacity(0.6))
+                .frame(width: 24, height: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!item.canRename)
+            .help(on ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel(on ? "Remove \(item.title) from favorites" : "Add \(item.title) to favorites")
     }
 
     private func renameField(_ item: AllSessionItem) -> some View {
@@ -335,6 +377,7 @@ struct AllSessionsTab: View {
         if case .external(let session) = item.source {
             Button("Move here") { if let store = owner() { ExternalSessionActions.takeOver(session, into: store) } }.disabled(!session.canTakeOver)
         }
+        Button(isFavorite(item) ? "Remove from favorites" : "Add to favorites") { toggleFavorite(item) }.disabled(!item.canRename)
         Button("Rename") { model.beginRename(item) }.disabled(!item.canRename)
         Button("Open folder") { NSWorkspace.shared.open(item.record.cwd) }
         if let file = item.record.fileURL { Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }

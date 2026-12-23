@@ -167,6 +167,13 @@ struct AgentProfileRow: View {
                     .buttonStyle(.plain).disabled(!item.canOpen)
                     .help(item.canOpen ? "\(item.title)\n\(item.cwd.path)" : item.unavailableReason)
                     .accessibilityHint(item.canOpen ? "Open this session" : item.unavailableReason)
+                    .contextMenu {
+                        if let key = item.record?.nameKey ?? item.session.flatMap(SessionFavorites.key) {
+                            Button(SessionFavorites.shared.contains(key) ? "Remove from favorites" : "Add to favorites") {
+                                SessionFavorites.shared.toggle(key, title: item.title, folder: item.cwd)
+                            }
+                        }
+                    }
                     .accessibilityIdentifier(item.id).chatFocusRing().id(ChatSidebarRowID.history(profile.id, item.id))
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(selection == .history(profile.id, item.id) ? ChatAppearance.accent : .clear, lineWidth: 2))
                     if !item.canOpen {

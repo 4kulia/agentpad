@@ -22,6 +22,8 @@ struct AllSessionsFilterState: Codable, Equatable, Hashable, Sendable {
     var period: Period = .all
     var hideAutomatic = true
     var grouping: Grouping = .day
+    /// Optional so navigation saved before favorites existed still decodes.
+    var favoritesOnly: Bool?
 }
 
 struct AllSessionItem: Identifiable, Equatable, Sendable {
@@ -129,6 +131,7 @@ final class AllSessionsModel {
     let catalog: SessionCatalog
     let names: SessionNames
     let profiles: AgentProfileStore
+    let favorites: SessionFavorites
     var query = ""
     var folderQuery = ""
     private(set) var result = AllSessionsList.Result()
@@ -148,8 +151,10 @@ final class AllSessionsModel {
     @ObservationIgnored var filterWork: @Sendable ([AgentSessionRecord], [AllSessionItem], [SessionNameKey: String], String, AllSessionsFilterState, [AgentSessionRecord]) -> AllSessionsList.Result = {
         AllSessionsList.filter(records: $0, live: $1, names: $2, query: $3, filters: $4, bindings: $5)
     }
-    init(state: TabState, catalog: SessionCatalog = .shared, names: SessionNames = .shared, profiles: AgentProfileStore = .shared) {
+    init(state: TabState, catalog: SessionCatalog = .shared, names: SessionNames = .shared, profiles: AgentProfileStore = .shared,
+         favorites: SessionFavorites = .shared) {
         self.state = state; self.catalog = catalog; self.names = names; self.profiles = profiles
+        self.favorites = favorites
     }
     var filters: AllSessionsFilterState {
         get { state.navigation.allSessions ?? .init() }
@@ -160,14 +165,27 @@ final class AllSessionsModel {
     func updateLive(_ value: [AllSessionItem]) { live = value; refilter() }
     func refilter(debounce: Bool = false) {
         filtering?.cancel()
-        let bindings = profiles.bindings.map(\.record)
-        let records = catalog.records, live = live, names = names.values, query = query, filters = filters, work = filterWork, visibility = visibility
+        var bindings = profiles.bindings.map(\.record)
+        var records = catalog.records, live = live, filters = filters
+        let names = names.values, query = query, work = filterWork, visibility = visibility
+        if filters.favoritesOnly == true {
+            let keys = favorites.keys
+            records = records.filter { keys.contains($0.nameKey) }
+            bindings = bindings.filter { keys.contains($0.nameKey) }
+            live = live.filter { keys.contains($0.record.nameKey) }
+            // A starred session stays listed when its transcript was cleaned up.
+            let known = Set((records + bindings).map(\.nameKey))
+            records += favorites.items.filter { !known.contains($0.key) }.map(\.record)
+            // Starring is explicit; the automatic-run filter must not hide it.
+            filters.hideAutomatic = false
+        }
+        let input = (records: records, live: live, bindings: bindings, filters: filters)
         filtering = Task { [weak self] in
             if debounce { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) {
                 let policy = visibility()
-                return work(policy.apply(records), live.filter { policy.allows(agentId: $0.record.agentId, conversationId: $0.record.conversationId) }, names, query, filters, policy.apply(bindings))
+                return work(policy.apply(input.records), input.live.filter { policy.allows(agentId: $0.record.agentId, conversationId: $0.record.conversationId) }, names, query, input.filters, policy.apply(input.bindings))
             }
             let value = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
             guard let self, !Task.isCancelled, !state.isClosed else { return }

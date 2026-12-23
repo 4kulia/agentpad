@@ -127,6 +127,8 @@ final class WorkspaceStore {
     var profileHistoryLimits: [UUID: Int] = [:]
     @ObservationIgnored var lastProfileActivation: (id: UUID, time: TimeInterval)?
     var agentProfileErrors: [UUID: String] = [:]
+    /// Why a favorite could not be opened in this window, by `FavoriteSession.id`.
+    var favoriteErrors: [String: String] = [:]
     @ObservationIgnored var profileTemplates: () -> [AgentTemplate] = { AgentTemplate.all }
     var profileStores: [WorkspaceStore] { ([self] + peerStores().filter { $0 !== self }).filter { !$0.isTerminated } }
 

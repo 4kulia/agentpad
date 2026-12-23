@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 struct SidebarFolderEntry: Identifiable, Equatable {
-    enum Kind: Equatable { case team(String), people, myAgents, teamAgents, custom(UUID), telegram(TelegramListKey), connect }
+    enum Kind: Equatable { case favorites, team(String), people, myAgents, teamAgents, custom(UUID), telegram(TelegramListKey), connect }
     var id: String
     var title: String
     var kind: Kind

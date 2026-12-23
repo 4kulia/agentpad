@@ -98,7 +98,7 @@ extension ChatSidebarView {
             disconnected: snapshot.state == .notConnected || snapshot.state == .checking)
     }
     func folderTree(_ snapshot: ChatSidebarSnapshot) -> some View {
-        let entries = folderEntries(snapshot)
+        let entries = sidebarEntries(snapshot)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -210,6 +210,8 @@ extension ChatSidebarView {
     }
     @ViewBuilder func folderBody(_ entry: SidebarFolderEntry, snapshot: ChatSidebarSnapshot) -> some View {
         switch entry.kind {
+        case .favorites:
+            ForEach(Array(filteredFavorites.prefix(entryLimit(entry)))) { favorite in favoriteRow(favorite, entry: entry.id) }
         case .team(let id):
             if let team = snapshot.filteredTeams(query: navigation.query, filter: navigation.filter).first(where: { $0.id == id }) {
                 if snapshot.teams.first?.id == id { savedViews(snapshot, entry: entry.id) }
@@ -316,10 +318,14 @@ extension ChatSidebarView {
     }
     @ViewBuilder func folderEntryMenu(_ entry: SidebarFolderEntry) -> some View {
         Button(entryExpanded(entry) ? "Collapse" : "Expand") { setEntryExpanded(entry, !entryExpanded(entry)) }
-        Button("Hide from sidebar") { folders.setVisible(entry, false) }
-        Button("Move up") { folders.move(entry, by: -1) }
-        Button("Move down") { folders.move(entry, by: 1) }
-        Button("Folders…") { folders.popupRequested = true }
+        if entry.kind == .favorites {
+            Button("Show in All sessions") { showFavoritesInAllSessions() }
+        } else {
+            Button("Hide from sidebar") { folders.setVisible(entry, false) }
+            Button("Move up") { folders.move(entry, by: -1) }
+            Button("Move down") { folders.move(entry, by: 1) }
+            Button("Folders…") { folders.popupRequested = true }
+        }
         switch entry.kind {
         case .custom(let id):
             Button("Rename…") {

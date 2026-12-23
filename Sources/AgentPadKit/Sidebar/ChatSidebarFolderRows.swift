@@ -92,6 +92,7 @@ extension ChatSidebarView {
         case .teamAgents:
             guard let key = model?.key else { return [] }
             return remoteAgents(snapshot).prefix(limit).map { SidebarItemSummary.teamAgent($0, scope: key).reference }
+        case .favorites: return []
         case .custom(let id): return Array((folders.custom[id]?.items ?? []).prefix(limit))
         case .telegram(let key):
             let pages = telegram.listPages[key] ?? [:]
@@ -104,12 +105,17 @@ extension ChatSidebarView {
     }
     func keyboardRows(_ snapshot: ChatSidebarSnapshot) -> [ChatSidebarKeyboard.Row] {
         var result: [ChatSidebarKeyboard.Row] = []
-        for entry in folderEntries(snapshot) where entry.kind != .connect {
+        for entry in sidebarEntries(snapshot) where entry.kind != .connect {
             let id = ChatSidebarRowID.entry(entry.id)
             result.append(.init(id: id, expanded: entryExpanded(entry)))
             guard entryExpanded(entry) else { continue }
             if case .team(let team) = entry.kind, snapshot.teams.first?.id == team {
                 for inbox in [ChatInboxKind.unread, .mentions] { result.append(.init(id: .folderInbox(entry.id, inbox), parent: id)) }
+            }
+            if entry.kind == .favorites {
+                for favorite in filteredFavorites.prefix(entryLimit(entry)) {
+                    result.append(.init(id: .entryItem(entry: entry.id, item: favorite.id), parent: id))
+                }
             }
             for item in entryItems(entry, snapshot: snapshot) {
                 let rowID = ChatSidebarRowID.entryItem(entry: entry.id, item: item.stableID)
@@ -132,22 +138,26 @@ extension ChatSidebarView {
         switch ChatSidebarKeyboard.route(key, selection: navigation.selection, rows: keyboardRows(snapshot)) {
         case .select(let id): navigation.selection = id
         case .expand(.entry(let id), let expanded):
-            if let entry = folderEntries(snapshot).first(where: { $0.id == id }) { setEntryExpanded(entry, expanded) }
+            if let entry = sidebarEntries(snapshot).first(where: { $0.id == id }) { setEntryExpanded(entry, expanded) }
         case .expand(.entryItem(_,let item), let expanded):
             if let profile = profiles.first(where: { SidebarItemReference.agentpad(.myAgent($0.id)).stableID == item }) {
                 if expanded { store.expandedAgentProfiles.insert(profile.id) } else { store.expandedAgentProfiles.remove(profile.id) }
             }
         case .activate(.entryItem(let id, let item)):
-            guard let entry = folderEntries(snapshot).first(where: { $0.id == id }) else { return }
+            guard let entry = sidebarEntries(snapshot).first(where: { $0.id == id }) else { return }
             if item == "$less" {
                 if case .telegram(let key) = entry.kind { Task { await telegram.expand(key, showLess: true) } }
                 else { folders.less(id) }; return
+            }
+            if entry.kind == .favorites {
+                if let favorite = filteredFavorites.first(where: { $0.id == item }) { openFavorite(favorite) }
+                return
             }
             if item.hasPrefix("inbox:"), let key = model?.key {
                 store.showInbox(ChatInboxRef(key, kind: item == "inbox:unread" ? .unread : .mentions)); return
             }
             if let reference = entryItems(entry, snapshot: snapshot).first(where: { $0.stableID == item }) { activateFolderItem(reference) }
-        case .activate(.entryMore(let id)): if let entry = folderEntries(snapshot).first(where: { $0.id == id }) { more(entry) }
+        case .activate(.entryMore(let id)): if let entry = sidebarEntries(snapshot).first(where: { $0.id == id }) { more(entry) }
         case .activate(.history(let id, let item)):
             if let profile = store.agentProfiles.profile(id), let row = store.profileSessionItems(profile).first(where: { $0.id == item }) { store.openProfileSession(row, profileID: id) }
         case .activate(.more(let id)): store.profileHistoryLimits[id, default: 5] += 5

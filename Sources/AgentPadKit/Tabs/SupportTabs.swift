@@ -73,6 +73,12 @@ final class SupportTabs {
         return navigation.open(.settings, section: section)
     }
 
+    /// All Sessions narrowed to the starred ones, whether its tab is new or already open.
+    func showFavorites(_ state: TabState) {
+        if state.allSessionsModel == nil { state.allSessionsModel = AllSessionsModel(state: state) }
+        state.allSessionsModel?.filters.favoritesOnly = true
+    }
+
     func content(_ state: TabState) -> AnyView {
         switch state.route {
         case .telegram(let id): return AnyView(TelegramConversationView(state: state, id: id).id(id))

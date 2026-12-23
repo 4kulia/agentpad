@@ -67,6 +67,15 @@ struct AgentPadTabMenu: View {
                     onRename()
                 }
             }
+            if tab.hasProcess, !tab.displayAgent.isShell {
+                let key = SessionFavorites.key(of: tab)
+                let isFavorite = key.map(SessionFavorites.shared.contains) ?? false
+                AgentPadMenuRow(title: isFavorite ? "Remove from Favorites" : "Add to Favorites", isDisabled: key == nil) {
+                    dismiss()
+                    if let key { SessionFavorites.shared.toggle(key, title: tab.title, folder: tab.currentDirectory) }
+                }
+                .help(key == nil ? "Available once the agent has started a conversation on this Mac" : "Favorites are listed at the top of the sidebar")
+            }
             AgentPadMenuRow(title: "Duplicate Tab") {
                 dismiss()
                 onDuplicate()

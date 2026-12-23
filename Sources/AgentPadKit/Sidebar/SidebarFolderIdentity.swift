@@ -7,9 +7,12 @@ enum SidebarEntryIdentity {
     static func team(_ key: ChatOrgKey, team: String) -> String { "team:\(scope(server: key.server.description, account: key.accountId, org: key.orgId))|\(team)" }
     static func people(_ key: ChatOrgKey) -> String { "people:\(scope(server: key.server.description, account: key.accountId, org: key.orgId))" }
     static func teamAgents(_ key: ChatOrgKey) -> String { "teamAgents:\(scope(server: key.server.description, account: key.accountId, org: key.orgId))" }
+    static let favorites = "favorites"
     static func custom(_ id: UUID) -> String { "custom:\(id.uuidString)" }
     static func persistable(_ id: String, allowTelegramBlock: Bool = true) -> Bool {
-        if id == "myAgents" || (allowTelegramBlock && id == "telegram") { return true }
+        // "favorites" is only ever a collapsed entry; the folder catalog never
+        // stores it, because an older version would reject the whole file.
+        if id == "myAgents" || id == favorites || (allowTelegramBlock && id == "telegram") { return true }
         if id.hasPrefix("custom:") { return UUID(uuidString: String(id.dropFirst(7))) != nil }
         for (prefix, count) in [("team:",4),("people:",3),("teamAgents:",3)] where id.hasPrefix(prefix) {
             let parts = id.dropFirst(prefix.count).split(separator: "|", omittingEmptySubsequences: false)
