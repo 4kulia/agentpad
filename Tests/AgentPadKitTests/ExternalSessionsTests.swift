@@ -176,6 +176,17 @@ final class ExternalSessionsTests: XCTestCase {
         XCTAssertEqual(ProcessInfoReader.ancestors(of: 5, parent: { cycle[$0] }), [6, 5])
     }
 
+    /// Our tabs run under the root-owned `login`: the walk must pass through it,
+    /// or every session of ours is listed as external.
+    func testParentIsReadForProcessesOfOtherUsers() throws {
+        XCTAssertEqual(ProcessInfoReader.parent(of: getpid()), getppid())
+        // launchd is root's; `info` cannot describe it, `parent` must.
+        try XCTSkipIf(getuid() == 0)
+        XCTAssertNil(ProcessInfoReader.info(of: 1))
+        XCTAssertEqual(ProcessInfoReader.parent(of: 1), 0)
+        XCTAssertNil(ProcessInfoReader.parent(of: pid_t.max))
+    }
+
     func testReaderSeesOurOwnProcess() throws {
         let info = try XCTUnwrap(ProcessInfoReader.info(of: getpid()))
         XCTAssertFalse(info.name.isEmpty)

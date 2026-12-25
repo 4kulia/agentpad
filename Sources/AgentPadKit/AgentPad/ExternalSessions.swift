@@ -217,8 +217,18 @@ enum ProcessInfoReader {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
+    /// Parent of any process, including other users'. Terminal tabs run under
+    /// the root-owned `login`, which `proc_pidinfo` refuses to describe.
+    static func parent(of pid: pid_t) -> pid_t? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var process = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, u_int(mib.count), &process, &size, nil, 0) == 0, size > 0 else { return nil }
+        return process.kp_eproc.e_ppid
+    }
+
     /// Ancestors of `pid`, nearest first, stopping at launchd.
-    static func ancestors(of pid: pid_t, parent: (pid_t) -> pid_t? = { info(of: $0)?.ppid }) -> [pid_t] {
+    static func ancestors(of pid: pid_t, parent: (pid_t) -> pid_t? = { ProcessInfoReader.parent(of: $0) }) -> [pid_t] {
         var chain: [pid_t] = []
         var current = pid
         while let next = parent(current), next > 1, !chain.contains(next), chain.count < 64 {
